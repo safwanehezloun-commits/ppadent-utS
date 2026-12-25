@@ -20,6 +20,7 @@ import com.example.domain.model.ExtractedDocument
 import com.example.domain.model.GenerationOptions
 import com.example.domain.model.GenerationProgress
 import com.example.domain.model.GenerationResult
+import com.example.domain.model.MindMapData
 import com.example.domain.model.ModelStatusInfo
 import com.example.domain.model.ModelVariant
 import com.example.domain.model.RecallStatus
@@ -27,8 +28,11 @@ import com.example.domain.model.ReviewFilter
 import com.example.domain.model.Sm2Rating
 import com.example.domain.model.ThemeMode
 import com.example.pipeline.ExtractionOutcome
+import com.example.util.ApkgExporter
 import com.example.util.BackupExporter
 import com.example.util.ExportFormat
+import com.example.util.MindMapPngExporter
+import com.example.util.MindMapPngPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -62,8 +66,16 @@ enum class AppRoute {
     FLASHCARD_BROWSER,
     REVIEW_SESSION,
     MIND_MAP,
-    QUIZ_SESSION
+    QUIZ_SESSION,
+    MATCH_GAME,
+    IMAGE_OCCLUSION
 }
+
+data class SnackbarEvent(
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
 
 data class PasswordPromptState(
     val uri: Uri,
@@ -136,9 +148,15 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
 
+    private val _snackbarEvent = MutableSharedFlow<SnackbarEvent>(extraBufferCapacity = 2)
+    val snackbarEvent: SharedFlow<SnackbarEvent> = _snackbarEvent.asSharedFlow()
+
+    private val mindMapViewports = mutableMapOf<String, Triple<Float, Float, Float>>()
+
     private var generationJob: Job? = null
     private var modelDownloadJob: Job? = null
     private var pendingExportContent: String? = null
+    private var pendingExportBytes: ByteArray? = null
 
     init {
         viewModelScope.launch {
@@ -473,9 +491,32 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
         navigateTo(AppRoute.MIND_MAP)
     }
 
+    fun getMindMapViewport(deckId: String): Triple<Float, Float, Float> =
+        mindMapViewports[deckId] ?: Triple(0.92f, 24f, 24f)
+
+    fun saveMindMapViewport(deckId: String, scale: Float, offsetX: Float, offsetY: Float) {
+        mindMapViewports[deckId] = Triple(scale, offsetX, offsetY)
+    }
+
     fun startQuizForDeck(deckId: String) {
         _activeDeckId.value = deckId
         navigateTo(AppRoute.QUIZ_SESSION)
+    }
+
+    fun startMatchGameForDeck(deckId: String) {
+        _activeDeckId.value = deckId
+        navigateTo(AppRoute.MATCH_GAME)
+    }
+
+    fun openImageOcclusion() {
+        navigateTo(AppRoute.IMAGE_OCCLUSION)
+    }
+
+    fun recordBonusXp(xpGain: Int) {
+        if (xpGain <= 0) return
+        viewModelScope.launch {
+            container.settingsRepository.recordStudyActivity(xpGain = xpGain, countCard = false)
+        }
     }
 
     fun saveLastOpenedCardIndex(deckId: String, index: Int) {
@@ -531,8 +572,25 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun deleteCard(deckId: String, cardId: String) {
         viewModelScope.launch {
+            val savedCard = container.deckRepository.getCardEntitySnapshot(cardId)
+            val savedReview = container.deckRepository.getReviewStateSnapshot(cardId)
             container.deckRepository.deleteCard(deckId, cardId)
-            _snackbarMessage.tryEmit("تم حذف البطاقة.")
+            if (savedCard != null) {
+                _snackbarEvent.tryEmit(
+                    SnackbarEvent(
+                        message = "تم حذف البطاقة.",
+                        actionLabel = "تراجع",
+                        onAction = {
+                            viewModelScope.launch {
+                                container.deckRepository.restoreDeletedCard(savedCard, savedReview)
+                                _snackbarEvent.tryEmit(SnackbarEvent("تمت استعادة البطاقة بنجاح."))
+                            }
+                        }
+                    )
+                )
+            } else {
+                _snackbarEvent.tryEmit(SnackbarEvent("تم حذف البطاقة."))
+            }
         }
     }
 
@@ -667,38 +725,72 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     // --- Export / Import ---
-    suspend fun prepareDeckExport(deckId: String, format: ExportFormat): String? {
+    suspend fun prepareDeckExport(context: Context, deckId: String, format: ExportFormat): String? {
         val deck = container.deckRepository.getDeckById(deckId) ?: return null
         val cards = container.deckRepository.getCardsSnapshot(deckId)
-        val content = BackupExporter.exportSingleDeck(deck, cards, format)
-        pendingExportContent = content
+        if (format == ExportFormat.APKG) {
+            pendingExportContent = null
+            pendingExportBytes = withContext(Dispatchers.IO) {
+                ApkgExporter.exportToApkgBytes(context.applicationContext, deck, cards)
+            }
+        } else {
+            pendingExportBytes = null
+            pendingExportContent = BackupExporter.exportSingleDeck(deck, cards, format)
+        }
         val safeTitle = deck.title.replace(Regex("[^\\p{L}\\p{N}_\\- ]"), "").trim().ifEmpty { "deck" }
         return "$safeTitle.${format.ext}"
+    }
+
+    suspend fun prepareMindMapPngExport(
+        mapData: MindMapData,
+        palette: MindMapPngPalette,
+        collapsedBranchIds: Set<String>
+    ): String {
+        pendingExportContent = null
+        pendingExportBytes = withContext(Dispatchers.Default) {
+            MindMapPngExporter.renderToPngBytes(mapData, palette, collapsedBranchIds)
+        }
+        val safeTitle = mapData.rootTitle.replace(Regex("[^\\p{L}\\p{N}_\\- ]"), "").trim().ifEmpty { "mindmap" }
+        return "${safeTitle}_mindmap.png"
     }
 
     suspend fun prepareFullBackupExport(): String {
         val decks = container.deckRepository.getAllDecksSnapshot()
         val cards = container.deckRepository.getAllCardsSnapshot()
         val reviews = container.deckRepository.getAllReviewsSnapshot()
+        pendingExportBytes = null
         pendingExportContent = BackupExporter.exportFullBackupJson(decks, cards, reviews)
         return "bataqati_backup.json"
     }
 
     fun writePendingExportToUri(context: Context, uri: Uri) {
-        val content = pendingExportContent ?: return
+        val bytes = pendingExportBytes
+        val content = pendingExportContent
+        if (bytes == null && content == null) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 context.contentResolver.openOutputStream(uri)?.use { out ->
-                    OutputStreamWriter(out, Charsets.UTF_8).use { writer ->
-                        writer.write(content)
-                        writer.flush()
+                    if (bytes != null) {
+                        out.write(bytes)
+                        out.flush()
+                    } else if (content != null) {
+                        OutputStreamWriter(out, Charsets.UTF_8).use { writer ->
+                            writer.write(content)
+                            writer.flush()
+                        }
                     }
                 }
-                _snackbarMessage.tryEmit("تم التصدير بنجاح بترميز UTF-8.")
+                _snackbarEvent.tryEmit(
+                    SnackbarEvent(
+                        if (bytes != null) "تم تصدير الملف بنجاح."
+                        else "تم التصدير بنجاح بترميز UTF-8."
+                    )
+                )
             } catch (e: Exception) {
-                _snackbarMessage.tryEmit("تعذر حفظ الملف المصدّر: ${e.localizedMessage}")
+                _snackbarEvent.tryEmit(SnackbarEvent("تعذر حفظ الملف المصدّر: ${e.localizedMessage}"))
             } finally {
                 pendingExportContent = null
+                pendingExportBytes = null
             }
         }
     }

@@ -12,7 +12,8 @@ import java.util.UUID
 enum class ExportFormat(val ext: String, val mimeType: String, val label: String) {
     JSON("json", "application/json", "JSON (كامل مع المصادر)"),
     CSV("csv", "text/csv", "CSV (متوافق مع Excel وAnki)"),
-    TSV("tsv", "text/tab-separated-values", "TSV (استيراد مباشر إلى Anki)")
+    TSV("tsv", "text/tab-separated-values", "TSV (استيراد مباشر إلى Anki)"),
+    APKG("apkg", "application/octet-stream", "APKG (حزمة Anki كاملة جاهزة للاستيراد)")
 }
 
 object BackupExporter {
@@ -24,6 +25,7 @@ object BackupExporter {
             ExportFormat.JSON -> exportDeckJson(deck, cards)
             ExportFormat.CSV -> UTF8_BOM + exportDelimited(cards, ",")
             ExportFormat.TSV -> UTF8_BOM + exportDelimited(cards, "\t")
+            ExportFormat.APKG -> throw UnsupportedOperationException("Use ApkgExporter.exportToApkgBytes for APKG format.")
         }
     }
 

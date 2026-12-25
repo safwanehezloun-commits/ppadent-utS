@@ -182,6 +182,9 @@ interface FlashcardDao {
     @Query("DELETE FROM flashcards WHERE id = :cardId")
     suspend fun deleteCardById(cardId: String)
 
+    @Query("SELECT * FROM flashcards WHERE id = :cardId LIMIT 1")
+    suspend fun getCardEntityById(cardId: String): FlashcardEntity?
+
     @Query("SELECT * FROM review_states WHERE cardId = :cardId LIMIT 1")
     suspend fun getReviewState(cardId: String): ReviewStateEntity?
 

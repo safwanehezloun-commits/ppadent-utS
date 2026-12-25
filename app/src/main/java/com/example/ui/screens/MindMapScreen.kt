@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.AccountTree
@@ -79,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.toArgb
 import com.example.domain.model.CardWithReview
 import com.example.domain.model.MindMapBranch
 import com.example.domain.model.MindMapData
@@ -88,6 +90,7 @@ import com.example.domain.model.RecallStatus
 import com.example.pipeline.MindMapGenerator
 import com.example.ui.components.BidiText
 import com.example.ui.theme.LocalStudyColors
+import com.example.util.MindMapPngPalette
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -101,12 +104,16 @@ fun MindMapScreen(
     onToggleFavorite: (String, Boolean) -> Unit,
     onSpeak: (String) -> Unit,
     onCopyMessage: (String) -> Unit,
+    initialViewport: Triple<Float, Float, Float> = Triple(0.92f, 24f, 24f),
+    onViewportChanged: (scale: Float, offsetX: Float, offsetY: Float) -> Unit = { _, _, _ -> },
+    onExportPng: (MindMapData, MindMapPngPalette, Set<String>) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
 
     val clipboard = LocalClipboardManager.current
     val studyColors = LocalStudyColors.current
+    val colorScheme = MaterialTheme.colorScheme
     var grouping by remember { mutableStateOf(MindMapGrouping.AUTO_SECTION) }
     var isOutlineView by remember { mutableStateOf(false) }
     var collapsedBranchIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -155,6 +162,27 @@ fun MindMapScreen(
                         if (isOutlineView) Icons.Rounded.AccountTree else Icons.AutoMirrored.Rounded.FormatListBulleted,
                         contentDescription = if (isOutlineView) "عرض الخريطة البصرية" else "عرض المخطط الهرمي"
                     )
+                }
+                IconButton(
+                    onClick = {
+                        val palette = MindMapPngPalette(
+                            background = colorScheme.background.toArgb(),
+                            surface = colorScheme.surface.toArgb(),
+                            primary = colorScheme.primary.toArgb(),
+                            onPrimary = colorScheme.onPrimary.toArgb(),
+                            onSurface = colorScheme.onSurface.toArgb(),
+                            onSurfaceVariant = colorScheme.onSurfaceVariant.toArgb(),
+                            outline = colorScheme.outline.toArgb(),
+                            knownDot = studyColors.knownContent.toArgb(),
+                            reviewDot = studyColors.reviewContent.toArgb(),
+                            branchColors = studyColors.branchColors.map { it.toArgb() }
+                        )
+                        onExportPng(mapData, palette, collapsedBranchIds)
+                    },
+                    enabled = mapData.totalCards > 0,
+                    modifier = Modifier.testTag("mindmap_export_png_button")
+                ) {
+                    Icon(Icons.Outlined.Image, contentDescription = "تصدير كصورة PNG")
                 }
                 IconButton(
                     onClick = {
@@ -224,9 +252,12 @@ fun MindMapScreen(
             )
         } else {
             InteractiveMindMapCanvas(
+                deckId = deckId,
                 mapData = mapData,
                 branchColors = studyColors.branchColors,
                 collapsedBranchIds = collapsedBranchIds,
+                initialViewport = initialViewport,
+                onViewportChanged = onViewportChanged,
                 onToggleBranch = { id ->
                     collapsedBranchIds = if (id in collapsedBranchIds) collapsedBranchIds - id else collapsedBranchIds + id
                 },
@@ -348,18 +379,21 @@ private data class PositionedLeaf(
 
 @Composable
 private fun InteractiveMindMapCanvas(
+    deckId: String,
     mapData: MindMapData,
     branchColors: List<Color>,
     collapsedBranchIds: Set<String>,
+    initialViewport: Triple<Float, Float, Float>,
+    onViewportChanged: (scale: Float, offsetX: Float, offsetY: Float) -> Unit,
     onToggleBranch: (String) -> Unit,
     onSelectLeaf: (MindMapLeaf) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
     val studyColors = LocalStudyColors.current
-    var scale by remember { mutableFloatStateOf(0.92f) }
-    var offsetX by remember { mutableFloatStateOf(24f) }
-    var offsetY by remember { mutableFloatStateOf(24f) }
+    var scale by remember(deckId) { mutableFloatStateOf(initialViewport.first) }
+    var offsetX by remember(deckId) { mutableFloatStateOf(initialViewport.second) }
+    var offsetY by remember(deckId) { mutableFloatStateOf(initialViewport.third) }
 
     val rootWidthDp = 176f
     val rootHeightDp = 76f
@@ -403,11 +437,12 @@ private fun InteractiveMindMapCanvas(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .pointerInput(Unit) {
+            .pointerInput(deckId) {
                 detectTransformGestures { _, pan, zoom, _ ->
                     scale = (scale * zoom).coerceIn(0.42f, 2.0f)
                     offsetX += pan.x
                     offsetY += pan.y
+                    onViewportChanged(scale, offsetX, offsetY)
                 }
             }
             .testTag("mindmap_canvas")
@@ -622,17 +657,24 @@ private fun InteractiveMindMapCanvas(
                 .padding(16.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { scale = (scale - 0.16f).coerceAtLeast(0.42f) }) {
+                IconButton(onClick = {
+                    scale = (scale - 0.16f).coerceAtLeast(0.42f)
+                    onViewportChanged(scale, offsetX, offsetY)
+                }) {
                     Icon(Icons.Rounded.Remove, contentDescription = "تصغير")
                 }
                 IconButton(onClick = {
                     scale = 0.92f
                     offsetX = 24f
                     offsetY = 24f
+                    onViewportChanged(scale, offsetX, offsetY)
                 }) {
                     Icon(Icons.Rounded.CenterFocusStrong, contentDescription = "إعادة الضبط")
                 }
-                IconButton(onClick = { scale = (scale + 0.16f).coerceAtMost(2.0f) }) {
+                IconButton(onClick = {
+                    scale = (scale + 0.16f).coerceAtMost(2.0f)
+                    onViewportChanged(scale, offsetX, offsetY)
+                }) {
                     Icon(Icons.Rounded.Add, contentDescription = "تكبير")
                 }
             }

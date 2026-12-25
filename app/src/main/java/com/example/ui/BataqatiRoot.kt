@@ -35,8 +35,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,9 +62,11 @@ import com.example.ui.screens.DeckDetailsScreen
 import com.example.ui.screens.FlashcardBrowserScreen
 import com.example.ui.screens.GenerationOptionsScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.ImageOcclusionScreen
 import com.example.ui.screens.ImportPreviewScreen
 import com.example.ui.screens.LibraryScreen
 import androidx.compose.runtime.DisposableEffect
+import com.example.ui.screens.MatchGameScreen
 import com.example.ui.screens.MindMapScreen
 import com.example.ui.screens.ModelSetupScreen
 import com.example.ui.screens.ProcessingScreen
@@ -73,7 +77,9 @@ import com.example.ui.screens.ReviewSessionScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.strings.LocalAppStrings
 import com.example.ui.strings.stringsFor
+import com.example.util.ExportFormat
 import com.example.util.TtsHelper
+import com.example.widget.BataqatiWidgetProvider
 import kotlinx.coroutines.launch
 
 private data class NavDestination(
@@ -117,10 +123,24 @@ fun BataqatiRoot(viewModel: MainViewModel) {
         onDispose { ttsHelper.shutdown() }
     }
 
-    // Snackbars
+    // Snackbars (plain messages + actionable Undo events)
     LaunchedEffect(Unit) {
-        viewModel.snackbarMessage.collect { msg ->
-            snackbarHostState.showSnackbar(msg)
+        launch {
+            viewModel.snackbarMessage.collect { msg ->
+                snackbarHostState.showSnackbar(msg)
+            }
+        }
+        launch {
+            viewModel.snackbarEvent.collect { event ->
+                val result = snackbarHostState.showSnackbar(
+                    message = event.message,
+                    actionLabel = event.actionLabel,
+                    duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+                )
+                if (result == SnackbarResult.ActionPerformed) {
+                    event.onAction?.invoke()
+                }
+            }
         }
     }
 
@@ -168,9 +188,32 @@ fun BataqatiRoot(viewModel: MainViewModel) {
         }
     }
 
-    var exportMimeType by remember { mutableStateOf("application/json") }
-    val exportLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument(exportMimeType)
+    val jsonExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.writePendingExportToUri(context, uri)
+        }
+    }
+
+    val textExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.writePendingExportToUri(context, uri)
+        }
+    }
+
+    val apkgExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.writePendingExportToUri(context, uri)
+        }
+    }
+
+    val pngExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
         if (uri != null) {
             viewModel.writePendingExportToUri(context, uri)
@@ -211,6 +254,24 @@ fun BataqatiRoot(viewModel: MainViewModel) {
     }
 
     val totalDue = remember(decks) { decks.sumOf { it.dueCount } }
+
+    // Keep Home Screen Widget synchronized with latest stats
+    LaunchedEffect(
+        totalDue,
+        settings.reviewedTodayCount,
+        settings.dailyGoalCards,
+        settings.dailyStreakDays,
+        settings.totalXp
+    ) {
+        BataqatiWidgetProvider.updateCacheAndRefresh(
+            context = context.applicationContext,
+            dueCount = totalDue,
+            reviewedToday = settings.reviewedTodayCount,
+            dailyGoal = settings.dailyGoalCards,
+            streakDays = settings.dailyStreakDays,
+            totalXp = settings.totalXp
+        )
+    }
 
     val navItems = remember(strings) {
         listOf(
@@ -320,6 +381,7 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                 onOpenModelSetup = { viewModel.navigateTo(AppRoute.MODEL_SETUP) },
                                 onOpenLibrary = { viewModel.navigateTopLevel(AppRoute.LIBRARY) },
                                 onOpenReviewHub = { viewModel.navigateTopLevel(AppRoute.REVIEW) },
+                                onOpenImageOcclusion = viewModel::openImageOcclusion,
                                 onOpenDeck = viewModel::openDeck,
                                 onOpenBrowser = viewModel::openBrowser,
                                 onDismissJob = viewModel::dismissIncompleteJob
@@ -342,6 +404,7 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                 onStartAllDecksReview = viewModel::startAllDecksReview,
                                 onStartQuiz = viewModel::startQuizForDeck,
                                 onOpenMindMap = viewModel::openMindMap,
+                                onStartMatchGame = viewModel::startMatchGameForDeck,
                                 onPickFile = ::launchLessonPicker
                             )
 
@@ -360,9 +423,8 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                 onClearCache = viewModel::clearTempCache,
                                 onExportBackup = {
                                     scope.launch {
-                                        exportMimeType = "application/json"
                                         val suggested = viewModel.prepareFullBackupExport()
-                                        exportLauncher.launch(suggested)
+                                        jsonExportLauncher.launch(suggested)
                                     }
                                 },
                                 onImportBackup = {
@@ -445,6 +507,7 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                         onOpenBrowser = { viewModel.openBrowser(deck.id) },
                                         onStartQuiz = { viewModel.startQuizForDeck(deck.id) },
                                         onOpenMindMap = { viewModel.openMindMap(deck.id) },
+                                        onStartMatchGame = { viewModel.startMatchGameForDeck(deck.id) },
                                         onToggleFavorite = viewModel::toggleFavorite,
                                         onEditCard = viewModel::updateExistingCard,
                                         onAddCard = { f, b, t, d, p, s ->
@@ -455,10 +518,13 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                         onDeleteDeck = { viewModel.deleteDeck(deck.id) },
                                         onExportDeck = { format ->
                                             scope.launch {
-                                                exportMimeType = format.mimeType
-                                                val suggested = viewModel.prepareDeckExport(deck.id, format)
+                                                val suggested = viewModel.prepareDeckExport(context, deck.id, format)
                                                 if (suggested != null) {
-                                                    exportLauncher.launch(suggested)
+                                                    when (format) {
+                                                        ExportFormat.JSON -> jsonExportLauncher.launch(suggested)
+                                                        ExportFormat.APKG -> apkgExportLauncher.launch(suggested)
+                                                        ExportFormat.CSV, ExportFormat.TSV -> textExportLauncher.launch(suggested)
+                                                    }
                                                 }
                                             }
                                         }
@@ -509,7 +575,17 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                         onJumpToCard = { idx -> viewModel.openBrowserAtCard(deck.id, idx) },
                                         onToggleFavorite = { cardId, newFav -> viewModel.toggleFavorite(cardId, !newFav) },
                                         onSpeak = ttsHelper::speak,
-                                        onCopyMessage = viewModel::showMessage
+                                        onCopyMessage = viewModel::showMessage,
+                                        initialViewport = viewModel.getMindMapViewport(deck.id),
+                                        onViewportChanged = { scale, ox, oy ->
+                                            viewModel.saveMindMapViewport(deck.id, scale, ox, oy)
+                                        },
+                                        onExportPng = { mapData, palette, collapsed ->
+                                            scope.launch {
+                                                val suggested = viewModel.prepareMindMapPngExport(mapData, palette, collapsed)
+                                                pngExportLauncher.launch(suggested)
+                                            }
+                                        }
                                     )
                                 } else {
                                     LaunchedEffect(Unit) { viewModel.navigateTopLevel(AppRoute.LIBRARY) }
@@ -530,6 +606,25 @@ fun BataqatiRoot(viewModel: MainViewModel) {
                                     LaunchedEffect(Unit) { viewModel.navigateTopLevel(AppRoute.LIBRARY) }
                                 }
                             }
+
+                            AppRoute.MATCH_GAME -> {
+                                val deck = decks.firstOrNull { it.id == activeDeckId }
+                                if (deck != null) {
+                                    MatchGameScreen(
+                                        deckTitle = deck.title,
+                                        cards = activeDeckCards,
+                                        onBack = { viewModel.navigateBack() },
+                                        onRoundComplete = viewModel::recordBonusXp
+                                    )
+                                } else {
+                                    LaunchedEffect(Unit) { viewModel.navigateTopLevel(AppRoute.LIBRARY) }
+                                }
+                            }
+
+                            AppRoute.IMAGE_OCCLUSION -> ImageOcclusionScreen(
+                                onBack = { viewModel.navigateBack() },
+                                onMessage = viewModel::showMessage
+                            )
                         }
                     }
                 }

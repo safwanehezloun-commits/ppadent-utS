@@ -193,9 +193,31 @@ class DeckRepository(
         )
     }
 
+    suspend fun getCardEntitySnapshot(cardId: String): FlashcardEntity? =
+        flashcardDao.getCardEntityById(cardId)
+
+    suspend fun getReviewStateSnapshot(cardId: String): ReviewStateEntity? =
+        flashcardDao.getReviewState(cardId)
+
     suspend fun deleteCard(deckId: String, cardId: String) {
         flashcardDao.deleteCardById(cardId)
         deckDao.refreshCardCount(deckId, System.currentTimeMillis())
+    }
+
+    suspend fun restoreDeletedCard(card: FlashcardEntity, review: ReviewStateEntity?) {
+        flashcardDao.insertCard(card)
+        if (review != null) {
+            flashcardDao.upsertReviewState(review)
+        } else {
+            flashcardDao.upsertReviewState(
+                ReviewStateEntity(
+                    cardId = card.id,
+                    status = RecallStatus.NEW.key,
+                    reviewCount = 0
+                )
+            )
+        }
+        deckDao.refreshCardCount(card.deckId, System.currentTimeMillis())
     }
 
     suspend fun toggleFavorite(cardId: String, isFavorite: Boolean) {

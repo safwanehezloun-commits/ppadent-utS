@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Assignment
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
@@ -90,6 +91,7 @@ fun HomeScreen(
     onOpenModelSetup: () -> Unit,
     onOpenLibrary: () -> Unit,
     onOpenReviewHub: () -> Unit = onOpenLibrary,
+    onOpenImageOcclusion: () -> Unit = {},
     onOpenDeck: (String) -> Unit,
     onOpenBrowser: (String) -> Unit,
     onDismissJob: (String) -> Unit,
@@ -368,6 +370,23 @@ fun HomeScreen(
                                     Spacer(Modifier.width(6.dp))
                                     Text("من الحافظة", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenImageOcclusion,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("home_image_occlusion_button"),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("تغطية الصور (مخططات تفاعلية)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

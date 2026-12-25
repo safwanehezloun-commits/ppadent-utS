@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import com.example.domain.model.RecallStatus
@@ -84,6 +85,7 @@ fun DeckDetailsScreen(
     onOpenBrowser: () -> Unit,
     onStartQuiz: () -> Unit = onStartReview,
     onOpenMindMap: () -> Unit = onOpenBrowser,
+    onStartMatchGame: () -> Unit = onStartReview,
     onToggleFavorite: (cardId: String, currentFav: Boolean) -> Unit,
     onEditCard: (cardId: String, front: String, back: String, type: CardType, diff: Difficulty, page: Int, section: String?) -> Unit,
     onAddCard: (front: String, back: String, type: CardType, diff: Difficulty, page: Int, section: String?) -> Unit,
@@ -258,6 +260,15 @@ fun DeckDetailsScreen(
                                         modifier = Modifier.weight(1f).testTag("open_deck_mindmap_button")
                                     )
                                 }
+                                DeckModeTile(
+                                    title = "تحدي المطابقة السريع",
+                                    subtitle = "طابق الأسئلة بالإجابات مع مؤقت زمني",
+                                    icon = Icons.Rounded.SportsEsports,
+                                    enabled = cards.size >= 2,
+                                    primaryStyle = false,
+                                    onClick = onStartMatchGame,
+                                    modifier = Modifier.fillMaxWidth().testTag("start_deck_match_button")
+                                )
                             }
                         }
                     }

@@ -28,11 +28,16 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Timer
+import android.media.AudioManager
+import android.media.ToneGenerator
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Quiz
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,6 +94,7 @@ fun ReviewHubScreen(
     onStartAllDecksReview: (ReviewFilter) -> Unit = { _ -> decks.firstOrNull()?.let { onStartReview(it.id) } },
     onStartQuiz: (String) -> Unit = { onStartReview(it) },
     onOpenMindMap: (String) -> Unit = { onStartReview(it) },
+    onStartMatchGame: (String) -> Unit = { onStartReview(it) },
     onPickFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -282,21 +288,34 @@ fun ReviewHubScreen(
                                     onClick = { onStartQuiz(deck.id) },
                                     enabled = deck.cardCount > 0,
                                     shape = MaterialTheme.shapes.small,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(1f).height(48.dp)
                                 ) {
                                     Icon(Icons.Rounded.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("اختبار")
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("اختبار", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { onStartMatchGame(deck.id) },
+                                    enabled = deck.cardCount >= 2,
+                                    shape = MaterialTheme.shapes.small,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SportsEsports, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("مطابقة", maxLines = 1)
                                 }
                                 OutlinedButton(
                                     onClick = { onOpenMindMap(deck.id) },
                                     enabled = deck.cardCount > 0,
                                     shape = MaterialTheme.shapes.small,
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(1f).height(48.dp)
                                 ) {
                                     Icon(Icons.Rounded.AccountTree, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("خريطة ذهنية")
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("خريطة", maxLines = 1)
                                 }
                             }
                         }
@@ -311,9 +330,12 @@ fun ReviewHubScreen(
 
 @Composable
 private fun PomodoroFocusCard() {
+    val haptic = LocalHapticFeedback.current
+    val studyColors = LocalStudyColors.current
     var presetMinutes by remember { mutableIntStateOf(25) }
     var remainingSeconds by remember { mutableIntStateOf(25 * 60) }
     var isRunning by remember { mutableStateOf(false) }
+    var isCompleted by remember { mutableStateOf(false) }
 
     LaunchedEffect(isRunning, remainingSeconds) {
         if (isRunning && remainingSeconds > 0) {
@@ -321,6 +343,14 @@ private fun PomodoroFocusCard() {
             remainingSeconds -= 1
         } else if (isRunning && remainingSeconds == 0) {
             isRunning = false
+            isCompleted = true
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            runCatching {
+                val tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 75)
+                tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 450)
+                delay(550L)
+                tone.release()
+            }
         }
     }
 
@@ -330,83 +360,111 @@ private fun PomodoroFocusCard() {
 
     Surface(
         shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (isCompleted) studyColors.knownContainer else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isCompleted) studyColors.knownContent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.size(44.dp)
+        Column {
+            Row(
+                modifier = Modifier.padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        Icons.Outlined.Timer,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    )
+                Surface(
+                    shape = CircleShape,
+                    color = if (isCompleted) studyColors.knownContent.copy(alpha = 0.16f)
+                    else MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            if (isCompleted) Icons.Rounded.NotificationsActive else Icons.Outlined.Timer,
+                            contentDescription = null,
+                            tint = if (isCompleted) studyColors.knownContent
+                            else MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
                 }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "مؤقت التركيز (Pomodoro)",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(25, 15, 5).forEach { m ->
-                        Surface(
-                            onClick = {
-                                presetMinutes = m
-                                remainingSeconds = m * 60
-                                isRunning = false
-                            },
-                            shape = MaterialTheme.shapes.small,
-                            color = if (presetMinutes == m) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.height(30.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier.padding(horizontal = 9.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = if (isCompleted) "انتهت جلسة التركيز!" else "مؤقت التركيز (Pomodoro)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isCompleted) studyColors.knownContent else MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(25, 15, 5).forEach { m ->
+                            Surface(
+                                onClick = {
+                                    presetMinutes = m
+                                    remainingSeconds = m * 60
+                                    isRunning = false
+                                    isCompleted = false
+                                },
+                                shape = MaterialTheme.shapes.small,
+                                color = if (presetMinutes == m) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .testTag("pomodoro_preset_${m}")
                             ) {
-                                Text(
-                                    text = "${m}د",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (presetMinutes == m) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "${m}د",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (presetMinutes == m) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-            Text(
-                text = timeText,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.primary
-            )
-            IconButton(
-                onClick = { isRunning = !isRunning },
-                modifier = Modifier.testTag("pomodoro_toggle_button")
-            ) {
-                Icon(
-                    if (isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                    contentDescription = if (isRunning) "إيقاف مؤقت" else "بدء المؤقت"
+                Text(
+                    text = timeText,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = if (isCompleted) studyColors.knownContent else MaterialTheme.colorScheme.primary
                 )
+                IconButton(
+                    onClick = {
+                        if (isCompleted || remainingSeconds == 0) {
+                            remainingSeconds = presetMinutes * 60
+                            isCompleted = false
+                            isRunning = true
+                        } else {
+                            isRunning = !isRunning
+                        }
+                    },
+                    modifier = Modifier.testTag("pomodoro_toggle_button")
+                ) {
+                    Icon(
+                        if (isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (isRunning) "إيقاف مؤقت" else "بدء المؤقت"
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        isRunning = false
+                        isCompleted = false
+                        remainingSeconds = presetMinutes * 60
+                    },
+                    modifier = Modifier.testTag("pomodoro_reset_button")
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = "إعادة ضبط المؤقت")
+                }
             }
-            IconButton(
-                onClick = {
-                    isRunning = false
-                    remainingSeconds = presetMinutes * 60
-                },
-                modifier = Modifier.testTag("pomodoro_reset_button")
-            ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = "إعادة ضبط المؤقت")
+            AnimatedVisibility(visible = isCompleted) {
+                Text(
+                    text = "أحسنت! خذ استراحة قصيرة لمدة 5 دقائق قبل بدء جلسة البطاقات التالية.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = studyColors.knownContent,
+                    modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                )
             }
         }
     }
