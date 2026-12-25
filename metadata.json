@@ -1,0 +1,6 @@
+{
+  "name": "بطاقاتي",
+  "description": "تحويل ملفات الدروس إلى بطاقات تعليمية محلياً على الجهاز دون خادم خارجي مع دعم RTL والمراجعة والتصفح.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
