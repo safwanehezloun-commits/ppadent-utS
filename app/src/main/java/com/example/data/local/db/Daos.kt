@@ -21,7 +21,8 @@ data class DeckWithStatsRow(
     val knownCount: Int,
     val needsReviewCount: Int,
     val dueCount: Int,
-    val favoriteCount: Int
+    val favoriteCount: Int,
+    val subjectId: String?
 )
 
 data class CardWithReviewRow(
@@ -54,7 +55,8 @@ interface DeckDao {
             COUNT(CASE WHEN r.status = 'known' THEN 1 END) AS knownCount,
             COUNT(CASE WHEN r.status = 'needs_review' THEN 1 END) AS needsReviewCount,
             COUNT(CASE WHEN r.status IS NULL OR r.status = 'new' OR r.status = 'needs_review' OR (r.status != 'skipped' AND r.nextReviewAt IS NOT NULL AND r.nextReviewAt <= :now) THEN 1 END) AS dueCount,
-            COUNT(CASE WHEN c.isFavorite = 1 THEN 1 END) AS favoriteCount
+            COUNT(CASE WHEN c.isFavorite = 1 THEN 1 END) AS favoriteCount,
+            d.subjectId AS subjectId
         FROM decks d
         LEFT JOIN flashcards c ON c.deckId = d.id
         LEFT JOIN review_states r ON r.cardId = c.id
@@ -81,6 +83,9 @@ interface DeckDao {
 
     @Query("UPDATE decks SET title = :title, updatedAt = :updatedAt WHERE id = :deckId")
     suspend fun renameDeck(deckId: String, title: String, updatedAt: Long)
+
+    @Query("UPDATE decks SET subjectId = :subjectId, updatedAt = :updatedAt WHERE id = :deckId")
+    suspend fun updateDeckSubject(deckId: String, subjectId: String?, updatedAt: Long)
 
     @Query("UPDATE decks SET cardCount = (SELECT COUNT(*) FROM flashcards WHERE deckId = :deckId), updatedAt = :updatedAt WHERE id = :deckId")
     suspend fun refreshCardCount(deckId: String, updatedAt: Long)
@@ -164,7 +169,7 @@ interface FlashcardDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertReviewState(reviewState: ReviewStateEntity)
 
-    @Query("UPDATE flashcards SET front = :front, back = :back, type = :type, difficulty = :difficulty, sourcePage = :sourcePage, sourceSection = :sourceSection, updatedAt = :updatedAt WHERE id = :cardId")
+    @Query("UPDATE flashcards SET front = :front, back = :back, type = :type, difficulty = :difficulty, sourcePage = :sourcePage, sourceSection = :sourceSection, isUserEdited = 1, updatedAt = :updatedAt WHERE id = :cardId")
     suspend fun updateCardContent(
         cardId: String,
         front: String,
@@ -197,8 +202,39 @@ interface SourceDocumentDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSource(doc: SourceDocumentEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSources(docs: List<SourceDocumentEntity>)
+
     @Query("SELECT * FROM source_documents WHERE id = :id LIMIT 1")
     suspend fun getSourceById(id: String): SourceDocumentEntity?
+
+    @Query("SELECT * FROM source_documents WHERE sha256Hash = :hash AND sha256Hash != '' LIMIT 1")
+    suspend fun findByHash(hash: String): SourceDocumentEntity?
+
+    @Query("SELECT * FROM source_documents ORDER BY createdAt DESC")
+    suspend fun getAllSourcesSnapshot(): List<SourceDocumentEntity>
+
+    @Query(
+        """
+        SELECT 
+            s.id, s.subjectId, s.fileName, s.mimeType, s.pageCount, s.fileSize,
+            s.sha256Hash, s.status, s.language, s.lowTextPagesCsv, s.lastOpenedAt, s.createdAt,
+            (SELECT COUNT(*) FROM document_chunks c WHERE c.sourceId = s.id) AS chunkCount,
+            (SELECT COUNT(*) FROM study_notes n WHERE n.sourceId = s.id) AS noteCount
+        FROM source_documents s
+        ORDER BY s.createdAt DESC
+        """
+    )
+    fun observeSourcesWithCounts(): Flow<List<SourceWithCountsRow>>
+
+    @Query("UPDATE source_documents SET subjectId = :subjectId WHERE id = :id")
+    suspend fun updateSubject(id: String, subjectId: String?)
+
+    @Query("UPDATE source_documents SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: String, status: String)
+
+    @Query("UPDATE source_documents SET lastOpenedAt = :lastOpenedAt WHERE id = :id")
+    suspend fun markOpened(id: String, lastOpenedAt: Long)
 
     @Query("DELETE FROM source_documents WHERE id = :id")
     suspend fun deleteSourceById(id: String)

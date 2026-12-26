@@ -92,7 +92,8 @@ fun DeckDetailsScreen(
     onDeleteCard: (String) -> Unit,
     onRenameDeck: (String) -> Unit,
     onDeleteDeck: () -> Unit,
-    onExportDeck: (ExportFormat) -> Unit
+    onExportDeck: (ExportFormat) -> Unit,
+    onMergeDuplicateCards: (List<String>) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val studyColors = LocalStudyColors.current
@@ -103,6 +104,13 @@ fun DeckDetailsScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showDuplicateDialog by remember { mutableStateOf(false) }
+    val duplicateIds = remember(cards) {
+        val seen = HashSet<String>()
+        cards.filterNot { card ->
+            seen.add(com.example.pipeline.LocalRagEngine.normalizeForSearch(card.front))
+        }.map { it.id }
+    }
 
     val filteredCards by remember(cards, search, cardFilter) {
         derivedStateOf {
@@ -321,6 +329,14 @@ fun DeckDetailsScreen(
                             Spacer(Modifier.width(4.dp))
                             Text(strings.addCard)
                         }
+                        if (duplicateIds.isNotEmpty()) {
+                            TextButton(
+                                onClick = { showDuplicateDialog = true },
+                                modifier = Modifier.testTag("deck_duplicates_button")
+                            ) {
+                                Text("دمج المتشابهة (${duplicateIds.size})", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
                 }
 
@@ -479,6 +495,27 @@ fun DeckDetailsScreen(
         ExportFormatDialog(
             onDismiss = { showExportDialog = false },
             onSelectFormat = onExportDeck
+        )
+    }
+
+    if (showDuplicateDialog) {
+        AlertDialog(
+            onDismissRequest = { showDuplicateDialog = false },
+            title = { Text("دمج البطاقات المتشابهة") },
+            text = {
+                Text("تم العثور على ${duplicateIds.size} بطاقات لها نفس نص السؤال بعد التطبيع. هل تريد حذف النسخ المكررة والاحتفاظ بالأصلية؟")
+            },
+            dismissButton = {
+                TextButton(onClick = { showDuplicateDialog = false }) { Text(strings.cancel) }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onMergeDuplicateCards(duplicateIds)
+                        showDuplicateDialog = false
+                    }
+                ) { Text("حذف المكرر") }
+            }
         )
     }
 }

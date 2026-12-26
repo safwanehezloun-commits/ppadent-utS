@@ -41,6 +41,8 @@ class SettingsRepository(private val context: Context) {
         val REVIEWED_TODAY_COUNT = intPreferencesKey("reviewed_today_count")
         val LAST_STUDY_DATE_KEY = stringPreferencesKey("last_study_date_key")
         val DAILY_GOAL_CARDS = intPreferencesKey("daily_goal_cards")
+        val POWER_SAVER_MODE = booleanPreferencesKey("power_saver_mode")
+        val RAM_BUDGET_PERCENT = intPreferencesKey("ram_budget_percent")
     }
 
     val settingsFlow: Flow<AppSettingsData> = context.dataStore.data.map { prefs ->
@@ -69,7 +71,9 @@ class SettingsRepository(private val context: Context) {
             totalXp = prefs[Keys.TOTAL_XP] ?: 0,
             reviewedTodayCount = reviewedToday,
             lastStudyDateKey = storedDate,
-            dailyGoalCards = prefs[Keys.DAILY_GOAL_CARDS] ?: 20
+            dailyGoalCards = prefs[Keys.DAILY_GOAL_CARDS] ?: 20,
+            powerSaverMode = prefs[Keys.POWER_SAVER_MODE] ?: false,
+            ramBudgetPercent = (prefs[Keys.RAM_BUDGET_PERCENT] ?: 60).coerceIn(35, 70)
         )
     }
 
@@ -87,6 +91,14 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDailyGoalCards(goal: Int) {
         context.dataStore.edit { it[Keys.DAILY_GOAL_CARDS] = goal.coerceIn(5, 200) }
+    }
+
+    suspend fun setPowerSaverMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.POWER_SAVER_MODE] = enabled }
+    }
+
+    suspend fun setRamBudgetPercent(percent: Int) {
+        context.dataStore.edit { it[Keys.RAM_BUDGET_PERCENT] = percent.coerceIn(35, 70) }
     }
 
     suspend fun recordStudyActivity(xpGain: Int, countCard: Boolean = true) {

@@ -47,6 +47,10 @@ import com.example.domain.model.AppThemePalette
 import com.example.ui.theme.AllThemeSpecs
 import com.example.ui.theme.ThemeSpec
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +84,10 @@ fun SettingsScreen(
     onClearCache: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
+    onSetPowerSaverMode: (Boolean) -> Unit = {},
+    onSetRamBudgetPercent: (Int) -> Unit = {},
+    onExportEncryptedBackup: (password: String) -> Unit = {},
+    onImportEncryptedBackup: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -88,6 +96,8 @@ fun SettingsScreen(
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
+    var showEncryptDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var encryptPassword by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -318,6 +328,29 @@ fun SettingsScreen(
                 }
             }
 
+            // 12GB RAM & Power Saver Policy
+            item {
+                SettingsCard(title = "سياسة الذاكرة وتوفير الطاقة", icon = Icons.Outlined.Memory) {
+                    SettingsToggleRow(
+                        title = "وضع توفير الطاقة والذاكرة",
+                        subtitle = "يخفض التوازي إلى مسار واحد ويوصي بالنماذج الخفيفة (0.5B–1.5B)",
+                        checked = settings.powerSaverMode,
+                        onCheckedChange = onSetPowerSaverMode
+                    )
+                    Text(
+                        text = "حد ذاكرة النماذج: ${settings.ramBudgetPercent}% من إجمالي RAM (افتراضياً 60% محسّن لهواتف 12GB)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Slider(
+                        value = settings.ramBudgetPercent.toFloat(),
+                        onValueChange = { onSetRamBudgetPercent(it.toInt()) },
+                        valueRange = 35f..70f,
+                        steps = 6
+                    )
+                }
+            }
+
             // OCR languages preference
             item {
                 SettingsCard(title = strings.settingsOcr, icon = Icons.Outlined.DocumentScanner) {
@@ -375,6 +408,36 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showEncryptDialog = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_export_encrypted_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Outlined.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("نسخة مشفرة")
+                        }
+                        OutlinedButton(
+                            onClick = onImportEncryptedBackup,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_import_encrypted_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Outlined.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("فك تشفير")
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     OutlinedButton(
                         onClick = onClearCache,
                         modifier = Modifier
@@ -417,6 +480,43 @@ fun SettingsScreen(
 
             item { Spacer(Modifier.height(20.dp)) }
         }
+    }
+
+    if (showEncryptDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showEncryptDialog = false },
+            title = { Text("تصدير نسخة مشفرة (AES-256-GCM)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "تُشفّر بياناتك محلياً بكلمة مرور عبر PBKDF2-SHA256 + AES-256-GCM. احتفظ بكلمة المرور لأن التطبيق لا يخزنها.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = encryptPassword,
+                        onValueChange = { encryptPassword = it },
+                        label = { Text("كلمة المرور (6 أحرف على الأقل)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_encrypt_password_input")
+                    )
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showEncryptDialog = false }) {
+                    Text("إلغاء")
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        onExportEncryptedBackup(encryptPassword)
+                        encryptPassword = ""
+                        showEncryptDialog = false
+                    },
+                    enabled = encryptPassword.length >= 6
+                ) { Text("تشفير وتصدير") }
+            }
+        )
     }
 }
 

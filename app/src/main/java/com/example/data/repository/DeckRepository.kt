@@ -8,6 +8,8 @@ import com.example.data.local.db.FlashcardDao
 import com.example.data.local.db.FlashcardEntity
 import com.example.data.local.db.GenerationJobDao
 import com.example.data.local.db.GenerationJobEntity
+import com.example.data.local.db.ReviewLogDao
+import com.example.data.local.db.ReviewLogEntity
 import com.example.data.local.db.ReviewStateEntity
 import com.example.data.local.db.SourceDocumentDao
 import com.example.domain.model.CardType
@@ -29,7 +31,8 @@ class DeckRepository(
     private val deckDao: DeckDao,
     private val flashcardDao: FlashcardDao,
     private val sourceDocumentDao: SourceDocumentDao,
-    private val generationJobDao: GenerationJobDao
+    private val generationJobDao: GenerationJobDao,
+    private val reviewLogDao: ReviewLogDao? = null
 ) {
     private val minuteTicker: Flow<Long> = flow {
         while (true) {
@@ -234,6 +237,10 @@ class DeckRepository(
         }
     }
 
+    suspend fun assignDeckSubject(deckId: String, subjectId: String?) {
+        deckDao.updateDeckSubject(deckId, subjectId, System.currentTimeMillis())
+    }
+
     suspend fun deleteDeck(deckId: String) {
         deckDao.deleteDeckById(deckId)
     }
@@ -272,6 +279,19 @@ class DeckRepository(
                 nextReviewAt = nextReviewAt
             )
         )
+        if (status == RecallStatus.KNOWN || status == RecallStatus.NEEDS_REVIEW) {
+            val deckId = flashcardDao.getCardEntityById(cardId)?.deckId.orEmpty()
+            reviewLogDao?.insert(
+                ReviewLogEntity(
+                    id = UUID.randomUUID().toString(),
+                    cardId = cardId,
+                    deckId = deckId,
+                    rating = status.key,
+                    wasCorrect = status == RecallStatus.KNOWN,
+                    reviewedAt = now
+                )
+            )
+        }
     }
 
     suspend fun recordSm2Review(cardId: String, rating: Sm2Rating) {
@@ -315,6 +335,17 @@ class DeckRepository(
                 nextReviewAt = now + intervalMs
             )
         )
+        val deckId = flashcardDao.getCardEntityById(cardId)?.deckId.orEmpty()
+        reviewLogDao?.insert(
+            ReviewLogEntity(
+                id = UUID.randomUUID().toString(),
+                cardId = cardId,
+                deckId = deckId,
+                rating = rating.key,
+                wasCorrect = rating == Sm2Rating.GOOD || rating == Sm2Rating.EASY,
+                reviewedAt = now
+            )
+        )
     }
 
     suspend fun clearAllTempSources() = sourceDocumentDao.deleteAllSources()
@@ -332,7 +363,8 @@ class DeckRepository(
         lastOpenedCardIndex = lastOpenedCardIndex,
         showSourceReference = showSourceReference,
         createdAt = createdAt,
-        updatedAt = updatedAt
+        updatedAt = updatedAt,
+        subjectId = subjectId
     )
 
     private fun CardWithReviewRow.toDomain(): CardWithReview = CardWithReview(

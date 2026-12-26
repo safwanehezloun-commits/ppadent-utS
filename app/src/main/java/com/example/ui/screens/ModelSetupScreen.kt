@@ -64,6 +64,9 @@ import com.example.ai.ModelManager
 import com.example.domain.model.ModelState
 import com.example.domain.model.ModelStatusInfo
 import com.example.domain.model.ModelVariant
+import androidx.compose.material3.Switch
+import com.example.domain.model.BenchmarkReport
+import com.example.domain.model.OrchestratorJob
 import com.example.ui.components.BidiText
 import com.example.ui.components.StatusPill
 import com.example.ui.strings.LocalAppStrings
@@ -79,6 +82,12 @@ fun ModelSetupScreen(
     onPauseDownload: () -> Unit,
     onDeleteModel: () -> Unit,
     onImportLocalGguf: () -> Unit = {},
+    powerSaverMode: Boolean = false,
+    ramBudgetPercent: Int = 60,
+    onSetPowerSaverMode: (Boolean) -> Unit = {},
+    benchmarkReport: BenchmarkReport? = null,
+    onRunBenchmark: () -> Unit = {},
+    orchestratorJobs: List<OrchestratorJob> = emptyList(),
     onBack: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -148,6 +157,64 @@ fun ModelSetupScreen(
                                 sub = "خاص بالتطبيق",
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                        val effectivePct = if (powerSaverMode) minOf(ramBudgetPercent, 40) else ramBudgetPercent
+                        val budgetBytes = (modelStatus.totalRamBytes * effectivePct) / 100L
+                        LinearProgressIndicator(
+                            progress = { (effectivePct / 100f).coerceIn(0.1f, 0.85f) },
+                            modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(99.dp))
+                        )
+                        Text(
+                            text = if (modelStatus.totalRamBytes > 0L)
+                                "سقف النماذج: ${ModelManager.formatMb(budgetBytes)} ($effectivePct% من الذاكرة) • ${if (powerSaverMode) "وضع توفير الطاقة نشط" else "محسّن لـ 12GB RAM"}"
+                            else "سقف النماذج الافتراضي: $effectivePct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("وضع توفير الطاقة والذاكرة", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Text("مسار واحد وسياق مضغوط للحرارة والبطارية", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Switch(
+                                checked = powerSaverMode,
+                                onCheckedChange = onSetPowerSaverMode,
+                                modifier = Modifier.testTag("model_power_saver_switch")
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRunBenchmark,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("model_run_benchmark_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("تشغيل اختبار سرعة الفهرسة والاسترجاع على الهاتف")
+                        }
+                        benchmarkReport?.let { rep ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "نتيجة القياس الفعلي (${rep.profileLabel}): فهرسة ${rep.chunkCountTested} مقطع خلال ${rep.indexingDurationMs}ms • متوسط الاسترجاع ${rep.retrievalDurationMs}ms • التوازي ${rep.concurrencyLimit} • محرك llama.cpp: ${if (rep.nativeRuntimeLinked) "مربوط" else "غير مربوط"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                        if (orchestratorJobs.isNotEmpty()) {
+                            Text("مهام منسق الموارد الأخيرة (${orchestratorJobs.size})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            orchestratorJobs.take(3).forEach { job ->
+                                Text(
+                                    "• ${job.title} — ${job.state.labelAr} (${job.progressPercent}%)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

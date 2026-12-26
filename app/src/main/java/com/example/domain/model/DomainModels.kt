@@ -501,7 +501,8 @@ data class DeckSummary(
     val lastOpenedCardIndex: Int,
     val showSourceReference: Boolean,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val subjectId: String? = null
 ) {
     val masteryRatio: Float
         get() = if (cardCount == 0) 0f else knownCount.toFloat() / cardCount.toFloat()
@@ -525,5 +526,7 @@ data class AppSettingsData(
     val totalXp: Int = 0,
     val reviewedTodayCount: Int = 0,
     val lastStudyDateKey: String? = null,
-    val dailyGoalCards: Int = 20
+    val dailyGoalCards: Int = 20,
+    val powerSaverMode: Boolean = false,
+    val ramBudgetPercent: Int = 60
 )

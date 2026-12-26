@@ -51,6 +51,38 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.OutputStreamWriter
 import java.util.UUID
+import com.example.ai.GroundedTutorEngine
+import com.example.data.local.db.ExamAttemptEntity
+import com.example.data.local.db.ReviewLogEntity
+import com.example.data.local.db.SourceDocumentEntity
+import com.example.domain.model.AnalyticsSnapshot
+import com.example.domain.model.ArtifactItem
+import com.example.domain.model.ArtifactType
+import com.example.domain.model.BenchmarkReport
+import com.example.domain.model.ExamAttemptSummary
+import com.example.domain.model.ExamQuestionItem
+import com.example.domain.model.IndexedSourceSummary
+import com.example.domain.model.JobQueueState
+import com.example.domain.model.NoteItem
+import com.example.domain.model.OrchestratorJob
+import com.example.domain.model.ProvenanceBadge
+import com.example.domain.model.QuestionKind
+import com.example.domain.model.SourceStatus
+import com.example.domain.model.StudyTaskItem
+import com.example.domain.model.SubjectSummary
+import com.example.domain.model.TutorActionMode
+import com.example.domain.model.TutorConversationSummary
+import com.example.domain.model.TutorMessageItem
+import com.example.pipeline.ExamEngine
+import com.example.pipeline.LearningStudioGenerator
+import com.example.pipeline.LocalRagEngine
+import com.example.util.AnalyticsCalculator
+import com.example.util.EncryptedBackupManager
+import com.example.util.FullV2BackupCodec
+import com.example.util.FullV2BackupData
+import kotlinx.coroutines.flow.combine
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class AppRoute {
     HOME,
@@ -68,7 +100,13 @@ enum class AppRoute {
     MIND_MAP,
     QUIZ_SESSION,
     MATCH_GAME,
-    IMAGE_OCCLUSION
+    IMAGE_OCCLUSION,
+    TUTOR,
+    LEARNING_STUDIO,
+    DOCUMENT_READER,
+    EXAM_SIMULATOR,
+    PLANNER,
+    ANALYTICS
 }
 
 data class SnackbarEvent(
@@ -158,10 +196,86 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
     private var pendingExportContent: String? = null
     private var pendingExportBytes: ByteArray? = null
 
+    // --- Wave 1-3 Learning Hub State ---
+    val subjects: StateFlow<List<SubjectSummary>> = container.learningHubRepository.observeSubjects()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val indexedSources: StateFlow<List<IndexedSourceSummary>> = container.learningHubRepository.observeSources()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val artifacts: StateFlow<List<ArtifactItem>> = container.learningHubRepository.observeArtifacts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val studyTasks: StateFlow<List<StudyTaskItem>> = container.learningHubRepository.observeTasks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val examAttempts: StateFlow<List<ExamAttemptSummary>> = container.learningHubRepository.observeExamAttempts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reviewLogs: StateFlow<List<ReviewLogEntity>> = container.learningHubRepository.observeReviewLogs()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val orchestratorJobs: StateFlow<List<OrchestratorJob>> = container.aiOrchestrator.jobs
+
+    private val _benchmarkReport = MutableStateFlow<BenchmarkReport?>(null)
+    val benchmarkReport: StateFlow<BenchmarkReport?> = _benchmarkReport.asStateFlow()
+
+    val conversations: StateFlow<List<TutorConversationSummary>> = container.learningHubRepository.observeConversations()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeConversationId = MutableStateFlow<String?>(null)
+    val activeConversationId: StateFlow<String?> = _activeConversationId.asStateFlow()
+
+    val activeTutorMessages: StateFlow<List<TutorMessageItem>> = _activeConversationId
+        .flatMapLatest { id ->
+            if (id == null) flowOf(emptyList()) else container.learningHubRepository.observeMessages(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _tutorScopedSourceIds = MutableStateFlow<Set<String>>(emptySet())
+    val tutorScopedSourceIds: StateFlow<Set<String>> = _tutorScopedSourceIds.asStateFlow()
+
+    private val _activeReaderSource = MutableStateFlow<SourceDocumentEntity?>(null)
+    val activeReaderSource: StateFlow<SourceDocumentEntity?> = _activeReaderSource.asStateFlow()
+
+    private val _activeReaderPage = MutableStateFlow(1)
+    val activeReaderPage: StateFlow<Int> = _activeReaderPage.asStateFlow()
+
+    val activeReaderNotes: StateFlow<List<NoteItem>> = _activeReaderSource
+        .flatMapLatest { src ->
+            if (src == null) flowOf(emptyList()) else container.learningHubRepository.observeNotesForSource(src.id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _activeExamQuestions = MutableStateFlow<List<ExamQuestionItem>>(emptyList())
+    val activeExamQuestions: StateFlow<List<ExamQuestionItem>> = _activeExamQuestions.asStateFlow()
+
+    private val _activeExamTitle = MutableStateFlow("")
+    val activeExamTitle: StateFlow<String> = _activeExamTitle.asStateFlow()
+
+    private val _activeExamDurationMinutes = MutableStateFlow(10)
+    val activeExamDurationMinutes: StateFlow<Int> = _activeExamDurationMinutes.asStateFlow()
+
+    private val _analyticsSnapshot = MutableStateFlow(AnalyticsSnapshot())
+    val analyticsSnapshot: StateFlow<AnalyticsSnapshot> = _analyticsSnapshot.asStateFlow()
+
+    private val _encryptedImportBytes = MutableStateFlow<ByteArray?>(null)
+    val encryptedImportBytes: StateFlow<ByteArray?> = _encryptedImportBytes.asStateFlow()
+
     init {
         viewModelScope.launch {
             container.deckRepository.markStaleRunningJobsInterrupted()
             container.modelManager.refreshStatus()
+        }
+        viewModelScope.launch {
+            combine(decks, reviewLogs, examAttempts) { d, logs, attempts ->
+                Triple(d, logs, attempts)
+            }.collect { (d, logs, attempts) ->
+                val allCards = withContext(Dispatchers.IO) {
+                    container.deckRepository.getAllCardsWithReviewSnapshot()
+                }
+                _analyticsSnapshot.value = AnalyticsCalculator.compute(d, allCards, logs, attempts)
+            }
         }
     }
 
@@ -245,6 +359,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
                 is ExtractionOutcome.Success -> {
                     val doc = outcome.document
                     _extractedDocument.value = doc
+                    indexDocumentInBackground(doc)
                     _generationOptions.value = GenerationOptions(
                         deckTitle = doc.fileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ').trim(),
                         languageCode = "auto",
@@ -307,6 +422,7 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
             is ExtractionOutcome.Success -> {
                 val doc = outcome.document
                 _extractedDocument.value = doc
+                indexDocumentInBackground(doc)
                 _generationOptions.value = GenerationOptions(
                     deckTitle = title.trim().ifEmpty { doc.fileName.substringBeforeLast('.') },
                     languageCode = "auto",
@@ -871,6 +987,490 @@ class MainViewModel(private val container: AppContainer) : ViewModel() {
 
     fun showMessage(msg: String) {
         _snackbarMessage.tryEmit(msg)
+    }
+
+    // --- Wave 1-3 Learning Hub Actions ---
+    private fun indexDocumentInBackground(doc: ExtractedDocument) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val policy = container.aiOrchestrator.computePolicy(
+                totalRamBytes = modelStatus.value.totalRamBytes,
+                ramBudgetPercent = settings.value.ramBudgetPercent,
+                powerSaverMode = settings.value.powerSaverMode
+            )
+            val jobId = container.aiOrchestrator.enqueue("فهرسة ${doc.fileName.take(24)}", "RAG", policy.profile)
+            container.aiOrchestrator.updateJob(jobId, JobQueueState.RUNNING, 35, "تقطيع الصفحات وبناء الفهرس المحلي")
+            try {
+                val formatted = LocalRagEngine.formatPagesAsDocumentText(doc.pages.map { it.pageNumber to it.rawText })
+                val hash = LocalRagEngine.sha256Hex(formatted)
+                val existing = container.learningHubRepository.findSourceByHash(hash)
+                if (existing != null) {
+                    container.aiOrchestrator.updateJob(jobId, JobQueueState.COMPLETED, 100, "مصدر مكرر — تم ربط النسخة المفهرسة")
+                    _tutorScopedSourceIds.update { it + existing.id }
+                    return@launch
+                }
+                val chunks = LocalRagEngine.chunkDocument(doc, targetChars = policy.chunkTargetChars)
+                val entity = SourceDocumentEntity(
+                    id = doc.id,
+                    fileName = doc.fileName,
+                    mimeType = doc.mimeType,
+                    pageCount = doc.pageCount,
+                    fileSize = doc.fileSizeBytes,
+                    extractedText = formatted,
+                    temporaryPath = null,
+                    createdAt = System.currentTimeMillis(),
+                    subjectId = null,
+                    sha256Hash = hash,
+                    status = SourceStatus.INDEXED.key,
+                    language = doc.detectedLanguage,
+                    lastOpenedAt = System.currentTimeMillis(),
+                    lowTextPagesCsv = doc.lowTextPageNumbers.joinToString(",")
+                )
+                container.learningHubRepository.saveIndexedSource(entity, chunks)
+                _tutorScopedSourceIds.update { it + entity.id }
+                container.aiOrchestrator.updateJob(jobId, JobQueueState.COMPLETED, 100, "${chunks.size} مقطع مفهرس")
+            } catch (e: Exception) {
+                container.aiOrchestrator.updateJob(jobId, JobQueueState.FAILED, 0, e.localizedMessage ?: "تعذرت الفهرسة")
+            }
+        }
+    }
+
+    fun setPowerSaverMode(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settingsRepository.setPowerSaverMode(enabled)
+            _snackbarMessage.tryEmit(if (enabled) "تم تفعيل وضع توفير الطاقة والذاكرة." else "تم تفعيل وضع الأداء العالي (12GB RAM).")
+        }
+    }
+
+    fun setRamBudgetPercent(percent: Int) {
+        viewModelScope.launch { container.settingsRepository.setRamBudgetPercent(percent) }
+    }
+
+    fun runDeviceBenchmark() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val policy = container.aiOrchestrator.computePolicy(
+                totalRamBytes = modelStatus.value.totalRamBytes,
+                ramBudgetPercent = settings.value.ramBudgetPercent,
+                powerSaverMode = settings.value.powerSaverMode
+            )
+            _benchmarkReport.value = container.aiOrchestrator.runBenchmark(policy)
+        }
+    }
+
+    fun saveSubject(name: String, description: String, examDaysAhead: Int?) {
+        viewModelScope.launch {
+            val examDate = examDaysAhead?.takeIf { it >= 0 }?.let {
+                System.currentTimeMillis() + it * 24L * 60L * 60L * 1000L
+            }
+            container.learningHubRepository.saveSubject(
+                name = name,
+                description = description,
+                examDateMillis = examDate
+            )
+            _snackbarMessage.tryEmit("تم حفظ المادة الدراسية.")
+        }
+    }
+
+    fun deleteSubject(id: String) {
+        viewModelScope.launch { container.learningHubRepository.deleteSubject(id) }
+    }
+
+    fun deleteSource(sourceId: String) {
+        viewModelScope.launch {
+            container.learningHubRepository.deleteSource(sourceId)
+            _tutorScopedSourceIds.update { it - sourceId }
+        }
+    }
+
+    fun openSourceReader(sourceId: String, page: Int = 1) {
+        viewModelScope.launch {
+            val doc = container.learningHubRepository.getSourceById(sourceId)
+            if (doc != null) {
+                container.learningHubRepository.markSourceOpened(sourceId)
+                _activeReaderSource.value = doc
+                _activeReaderPage.value = page
+                navigateTo(AppRoute.DOCUMENT_READER)
+            } else {
+                _snackbarMessage.tryEmit("تعذر العثور على نص المصدر.")
+            }
+        }
+    }
+
+    fun saveReaderNote(page: Int, highlight: String, note: String, bookmarked: Boolean) {
+        val src = _activeReaderSource.value ?: return
+        viewModelScope.launch {
+            container.learningHubRepository.saveNote(
+                sourceId = src.id,
+                pageNumber = page,
+                highlightText = highlight,
+                noteText = note,
+                isBookmarked = bookmarked
+            )
+            _snackbarMessage.tryEmit("تم حفظ الملاحظة محلياً.")
+        }
+    }
+
+    fun deleteReaderNote(noteId: String) {
+        viewModelScope.launch { container.learningHubRepository.deleteNote(noteId) }
+    }
+
+    fun createCardFromReaderPage(page: Int, snippet: String) {
+        viewModelScope.launch {
+            val targetDeckId = _activeDeckId.value ?: decks.value.firstOrNull()?.id
+            if (targetDeckId != null) {
+                container.deckRepository.addManualCard(
+                    deckId = targetDeckId,
+                    front = "لخّص الفكرة الأساسية في صفحة $page؟",
+                    back = snippet,
+                    type = CardType.DIRECT_QA,
+                    difficulty = Difficulty.MEDIUM,
+                    sourcePage = page,
+                    sourceSection = _activeReaderSource.value?.fileName
+                )
+                _snackbarMessage.tryEmit("تمت إضافة بطاقة جديدة من صفحة $page إلى مجموعتك.")
+            } else {
+                _snackbarMessage.tryEmit("أنشئ مجموعة بطاقات أولاً لإضافة بطاقة من القارئ.")
+            }
+        }
+    }
+
+    // --- Grounded Tutor ---
+    fun openTutorWithSource(sourceId: String, initialPrompt: String? = null) {
+        _tutorScopedSourceIds.value = setOf(sourceId)
+        navigateTo(AppRoute.TUTOR)
+        if (!initialPrompt.isNullOrBlank()) {
+            sendTutorMessage(initialPrompt, TutorActionMode.ASK)
+        }
+    }
+
+    fun toggleTutorSourceScope(sourceId: String) {
+        _tutorScopedSourceIds.update { cur -> if (sourceId in cur) cur - sourceId else cur + sourceId }
+    }
+
+    fun selectTutorConversation(conversationId: String) {
+        _activeConversationId.value = conversationId
+    }
+
+    fun newTutorConversation() {
+        _activeConversationId.value = null
+    }
+
+    fun deleteTutorConversation(id: String) {
+        viewModelScope.launch {
+            container.learningHubRepository.deleteConversation(id)
+            if (_activeConversationId.value == id) _activeConversationId.value = null
+        }
+    }
+
+    fun sendTutorMessage(query: String, mode: TutorActionMode) {
+        viewModelScope.launch {
+            val scopedIds = _tutorScopedSourceIds.value.toList()
+            val convId = _activeConversationId.value ?: container.learningHubRepository.createConversation(
+                title = query.take(36),
+                subjectId = null,
+                scopedSourceIds = scopedIds
+            ).also { _activeConversationId.value = it }
+
+            container.learningHubRepository.addTutorMessage(
+                conversationId = convId,
+                role = "user",
+                mode = mode,
+                content = query,
+                provenance = ProvenanceBadge.LOCAL_METHODIC
+            )
+
+            val reply = withContext(Dispatchers.IO) {
+                val chunks = container.learningHubRepository.getChunksForSources(scopedIds)
+                val nameMap = indexedSources.value.associate { it.id to it.fileName }
+                GroundedTutorEngine.reply(query, mode, chunks, nameMap)
+            }
+
+            container.learningHubRepository.addTutorMessage(
+                conversationId = convId,
+                role = "assistant",
+                mode = mode,
+                content = reply.content,
+                provenance = reply.provenance,
+                citations = reply.citations
+            )
+        }
+    }
+
+    fun saveTutorSnippetToGlossary(content: String) {
+        viewModelScope.launch {
+            container.learningHubRepository.saveNewArtifactVersion(
+                subjectId = null,
+                sourceId = _tutorScopedSourceIds.value.firstOrNull(),
+                deckId = null,
+                type = ArtifactType.GLOSSARY,
+                title = "مقتطف محفوظ من المدرس",
+                contentMarkdown = content,
+                citations = emptyList()
+            )
+            _snackbarMessage.tryEmit("تم الحفظ في استوديو التعلم (قاموس المصطلحات).")
+        }
+    }
+
+    // --- Learning Studio ---
+    fun generateStudioArtifactFromSource(sourceId: String, type: ArtifactType) {
+        viewModelScope.launch {
+            val source = indexedSources.value.firstOrNull { it.id == sourceId } ?: return@launch
+            val chunks = withContext(Dispatchers.IO) { container.learningHubRepository.getChunksForSource(sourceId) }
+            val out = withContext(Dispatchers.Default) {
+                LearningStudioGenerator.generateFromChunks(type, source.fileName, chunks)
+            }
+            container.learningHubRepository.saveNewArtifactVersion(
+                subjectId = source.subjectId,
+                sourceId = source.id,
+                deckId = null,
+                type = type,
+                title = out.title,
+                contentMarkdown = out.contentMarkdown,
+                citations = out.citations
+            )
+            _snackbarMessage.tryEmit("تم توليد وحفظ «${type.titleAr}» بإصدار جديد.")
+        }
+    }
+
+    fun generateStudioArtifactFromDeck(deckId: String, type: ArtifactType) {
+        viewModelScope.launch {
+            val deck = decks.value.firstOrNull { it.id == deckId } ?: return@launch
+            val cards = withContext(Dispatchers.IO) { container.deckRepository.getCardsSnapshot(deckId) }
+            val out = withContext(Dispatchers.Default) {
+                LearningStudioGenerator.generateFromCards(type, deck.title, cards)
+            }
+            container.learningHubRepository.saveNewArtifactVersion(
+                subjectId = deck.subjectId,
+                sourceId = null,
+                deckId = deck.id,
+                type = type,
+                title = out.title,
+                contentMarkdown = out.contentMarkdown,
+                citations = out.citations
+            )
+            _snackbarMessage.tryEmit("تم توليد وحفظ «${type.titleAr}» بإصدار جديد.")
+        }
+    }
+
+    fun updateArtifactContent(id: String, newMarkdown: String) {
+        viewModelScope.launch {
+            container.learningHubRepository.updateArtifactContent(id, newMarkdown)
+            _snackbarMessage.tryEmit("تم حفظ التعديل.")
+        }
+    }
+
+    fun deleteArtifact(id: String) {
+        viewModelScope.launch { container.learningHubRepository.deleteArtifact(id) }
+    }
+
+    // --- Exam Simulator ---
+    fun startGeneratedExam(deckId: String, count: Int, minutes: Int, kinds: Set<QuestionKind>) {
+        viewModelScope.launch {
+            val deck = decks.value.firstOrNull { it.id == deckId } ?: return@launch
+            val cards = withContext(Dispatchers.IO) { container.deckRepository.getCardsSnapshot(deckId) }
+            if (cards.isEmpty()) {
+                _snackbarMessage.tryEmit("هذه المجموعة لا تحتوي بطاقات بعد.")
+                return@launch
+            }
+            val entities = ExamEngine.generateFromCards(cards, deckId, deck.subjectId, count, kinds)
+            container.learningHubRepository.saveExamQuestions(entities)
+            val items = container.learningHubRepository.getQuestionsByIds(entities.map { it.id })
+            _activeExamTitle.value = "امتحان ${deck.title}"
+            _activeExamDurationMinutes.value = minutes
+            _activeExamQuestions.value = items
+        }
+    }
+
+    fun retryMistakesExam(attempt: ExamAttemptSummary) {
+        viewModelScope.launch {
+            val items = container.learningHubRepository.getQuestionsByIds(attempt.wrongQuestionIds)
+            if (items.isEmpty()) {
+                _snackbarMessage.tryEmit("لا توجد أخطاء محفوظة لإعادة التدريب عليها.")
+                return@launch
+            }
+            _activeExamTitle.value = "تدريب من الأخطاء — ${attempt.title.take(18)}"
+            _activeExamDurationMinutes.value = 0
+            _activeExamQuestions.value = items
+        }
+    }
+
+    fun finishExam(
+        title: String,
+        deckId: String?,
+        questions: List<ExamQuestionItem>,
+        answers: Map<String, String>,
+        elapsedSec: Long,
+        limitSec: Long
+    ) {
+        viewModelScope.launch {
+            val res = ExamEngine.gradeExam(questions, answers)
+            val now = System.currentTimeMillis()
+            container.learningHubRepository.upsertExamAttempt(
+                ExamAttemptEntity(
+                    id = UUID.randomUUID().toString(),
+                    title = title,
+                    deckId = deckId,
+                    subjectId = questions.firstOrNull()?.subjectId,
+                    questionIdsJson = JSONArray(questions.map { it.id }).toString(),
+                    userAnswersJson = JSONObject(answers).toString(),
+                    totalQuestions = res.total,
+                    answeredCount = answers.values.count { it.isNotBlank() },
+                    correctCount = res.correct,
+                    elapsedSeconds = elapsedSec,
+                    durationLimitSeconds = limitSec,
+                    isCompleted = true,
+                    weakPagesCsv = res.weakPages.joinToString(","),
+                    wrongQuestionIdsJson = JSONArray(res.wrongIds).toString(),
+                    createdAt = now - elapsedSec * 1000L,
+                    completedAt = now
+                )
+            )
+            container.settingsRepository.recordStudyActivity(xpGain = res.correct * 8, countCard = false)
+        }
+    }
+
+    fun exitActiveExam() {
+        _activeExamQuestions.value = emptyList()
+    }
+
+    // --- Study Planner ---
+    fun addStudyTask(title: String, notes: String, subjectId: String?, minutes: Int, priority: Int) {
+        viewModelScope.launch {
+            container.learningHubRepository.saveTask(
+                subjectId = subjectId,
+                title = title,
+                notes = notes,
+                dueDateMillis = System.currentTimeMillis() + 24L * 60L * 60L * 1000L,
+                estimatedMinutes = minutes,
+                priority = priority
+            )
+        }
+    }
+
+    fun toggleStudyTask(id: String, completed: Boolean) {
+        viewModelScope.launch { container.learningHubRepository.setTaskCompleted(id, completed) }
+    }
+
+    fun deleteStudyTask(id: String) {
+        viewModelScope.launch { container.learningHubRepository.deleteTask(id) }
+    }
+
+    fun generateAutoStudyPlan() {
+        viewModelScope.launch {
+            val dueDecks = decks.value.filter { it.dueCount > 0 }.ifEmpty { decks.value.take(3) }
+            if (dueDecks.isEmpty()) {
+                _snackbarMessage.tryEmit("أضف مجموعة بطاقات أولاً لتوليد خطة مراجعة.")
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val dayMs = 24L * 60L * 60L * 1000L
+            dueDecks.take(5).forEachIndexed { idx, d ->
+                container.learningHubRepository.saveTask(
+                    subjectId = d.subjectId,
+                    deckId = d.id,
+                    title = "مراجعة ${d.title} (${d.dueCount.coerceAtLeast(1)} بطاقة)",
+                    notes = "مهمة مولّدة تلقائياً حسب البطاقات المستحقة",
+                    dueDateMillis = now + (idx + 1) * dayMs,
+                    estimatedMinutes = (d.dueCount.coerceIn(5, 40) * 1.2).toInt().coerceAtLeast(15),
+                    priority = if (d.dueCount >= 10) 3 else 2
+                )
+            }
+            _snackbarMessage.tryEmit("تم إنشاء ${dueDecks.take(5).size} مهام مراجعة ذكية.")
+        }
+    }
+
+    // --- Duplicate Card Merge ---
+    fun mergeDuplicateCards(deckId: String, duplicateIds: List<String>) {
+        viewModelScope.launch {
+            duplicateIds.forEach { cid -> container.deckRepository.deleteCard(deckId, cid) }
+            _snackbarMessage.tryEmit("تم دمج وحذف ${duplicateIds.size} بطاقات مكررة.")
+        }
+    }
+
+    // --- Encrypted Full v2 Backup ---
+    suspend fun prepareEncryptedBackupExport(password: String): String? {
+        return try {
+            val payload = withContext(Dispatchers.IO) {
+                FullV2BackupData(
+                    subjects = container.learningHubRepository.getAllSubjectsSnapshot(),
+                    decks = container.deckRepository.getAllDecksSnapshot(),
+                    cards = container.deckRepository.getAllCardsSnapshot(),
+                    reviews = container.deckRepository.getAllReviewsSnapshot(),
+                    sources = container.learningHubRepository.getAllSourcesSnapshot(),
+                    chunks = container.learningHubRepository.getAllChunksSnapshot(),
+                    artifacts = container.learningHubRepository.getAllArtifactsSnapshot(),
+                    notes = container.learningHubRepository.getAllNotesSnapshot(),
+                    reviewLogs = container.learningHubRepository.getAllReviewLogsSnapshot(),
+                    questions = container.learningHubRepository.getAllQuestionsSnapshot(),
+                    attempts = container.learningHubRepository.getAllAttemptsSnapshot(),
+                    tasks = container.learningHubRepository.getAllTasksSnapshot(),
+                    conversations = container.learningHubRepository.getAllConversationsSnapshot(),
+                    messages = container.learningHubRepository.getAllMessagesSnapshot()
+                )
+            }
+            val json = FullV2BackupCodec.encode(payload)
+            pendingExportContent = null
+            pendingExportBytes = withContext(Dispatchers.Default) {
+                EncryptedBackupManager.encrypt(json, password)
+            }
+            "bataqati_secure_backup.bataqati.enc"
+        } catch (e: Exception) {
+            _snackbarMessage.tryEmit(e.localizedMessage ?: "تعذر إنشاء النسخة المشفرة.")
+            null
+        }
+    }
+
+    fun stageEncryptedBackupImport(context: Context, uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("تعذر قراءة الملف المشفر.")
+                if (!EncryptedBackupManager.isEncryptedBackup(bytes)) {
+                    _snackbarMessage.tryEmit("الملف المحدد ليس نسخة احتياطية مشفرة صالحة.")
+                    return@launch
+                }
+                _encryptedImportBytes.value = bytes
+            } catch (e: Exception) {
+                _snackbarMessage.tryEmit(e.localizedMessage ?: "تعذر فتح الملف.")
+            }
+        }
+    }
+
+    fun dismissEncryptedImportPrompt() {
+        _encryptedImportBytes.value = null
+    }
+
+    fun confirmEncryptedBackupImport(password: String) {
+        val bytes = _encryptedImportBytes.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val json = EncryptedBackupManager.decrypt(bytes, password)
+                val data = FullV2BackupCodec.decode(json)
+                val cardsByDeck = data.cards.groupBy { it.deckId }
+                val reviewsByCard = data.reviews.associateBy { it.cardId }
+                data.decks.forEach { d ->
+                    val dCards = cardsByDeck[d.id].orEmpty()
+                    val dReviews = dCards.mapNotNull { reviewsByCard[it.id] }
+                    container.deckRepository.restoreDeckFromBackup(d, dCards, dReviews)
+                }
+                container.learningHubRepository.restoreV2Collections(
+                    subjects = data.subjects,
+                    sources = data.sources,
+                    chunks = data.chunks,
+                    artifacts = data.artifacts,
+                    notes = data.notes,
+                    reviewLogs = data.reviewLogs,
+                    questions = data.questions,
+                    attempts = data.attempts,
+                    tasks = data.tasks,
+                    conversations = data.conversations,
+                    messages = data.messages
+                )
+                _encryptedImportBytes.value = null
+                _snackbarMessage.tryEmit("تم فك التشفير واستعادة ${data.decks.size} مجموعات و${data.sources.size} مصادر بنجاح.")
+            } catch (e: Exception) {
+                _snackbarMessage.tryEmit("كلمة المرور غير صحيحة أو الملف تالف.")
+            }
+        }
     }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
